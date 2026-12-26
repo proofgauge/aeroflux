@@ -20,6 +20,7 @@ STUDIO_HTML = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>aeroflux studio — 2D Lattice-Boltzmann Wind Tunnel</title>
 <style>
+:root { color-scheme: dark; }
   :root {
     --bg: #070b14; --panel: #0f1626; --border: #23324d;
     --text: #e6eefc; --muted: #8ea4c8; --accent: #38d9ff; --amber: #ff9f43;
