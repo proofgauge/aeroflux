@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from aeroflux import _gif
 from aeroflux.physics import AeroTelemetry, WindTunnel
 from aeroflux.presets import ColormapName, Preset, list_presets
 
@@ -348,6 +349,7 @@ def render_demo_gif(
     height: int = 270,
 ) -> Path:
     """Render a compact 480x270 live vortex-shedding animated GIF (< 8 MB)."""
+    _gif.validate(frames, fps)
     tunnel = WindTunnel(
         nx=preset.nx,
         ny=preset.ny,
@@ -373,15 +375,4 @@ def render_demo_gif(
         )
         pil_frames.append(frame.convert("P", palette=Image.Palette.ADAPTIVE, colors=192))
 
-    out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    duration_ms = int(round(1000.0 / max(fps, 1)))
-    pil_frames[0].save(
-        out,
-        save_all=True,
-        append_images=pil_frames[1:],
-        duration=duration_ms,
-        loop=0,
-        optimize=True,
-    )
-    return out
+    return _gif.save(output_path, pil_frames, fps)
