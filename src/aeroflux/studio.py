@@ -162,7 +162,9 @@ async function renderTunnel() {
   document.getElementById("mCl").textContent = (data.telemetry.cl >= 0 ? "+" : "") + data.telemetry.cl.toFixed(2);
   document.getElementById("mCd").textContent = data.telemetry.cd.toFixed(2);
   document.getElementById("mLd").textContent = (data.telemetry.ld_ratio >= 0 ? "+" : "") + data.telemetry.ld_ratio.toFixed(2);
-  document.getElementById("mSt").textContent = data.telemetry.strouhal.toFixed(2);
+  const st = document.getElementById("mSt");
+  st.textContent = data.telemetry.strouhal === null ? "n/a" : data.telemetry.strouhal.toFixed(3);
+  st.title = data.telemetry.strouhal_status.replaceAll("_", " ");
   statusEl.textContent = "Solved in " + ((performance.now() - t0) / 1000).toFixed(2) + " s";
   runBtn.disabled = false;
 }
@@ -239,7 +241,10 @@ def render_studio_payload(
             "cd": round(telem.cd, 4),
             "cl": round(telem.cl, 4),
             "ld_ratio": round(telem.ld_ratio, 4),
-            "strouhal": round(telem.strouhal, 4),
+            "strouhal": round(telem.strouhal, 4) if telem.strouhal is not None else None,
+            "strouhal_status": telem.strouhal_status,
+            "force_samples": telem.force_samples,
+            "sample_interval": telem.sample_interval,
             "mass_drift": round(telem.mass_drift, 6),
             "step": telem.step,
         },

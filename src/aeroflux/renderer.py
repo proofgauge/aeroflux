@@ -193,7 +193,7 @@ def render_frame(
         ]
         if abs(telem.cl) > 0.12:
             metrics.append(f"L/D {telem.ld_ratio:+5.2f}")
-        elif telem.strouhal > 0.04:
+        elif telem.strouhal is not None:
             metrics.append(f"St {telem.strouhal:4.2f}")
 
     pill_text = " | ".join(metrics) if compact else "  |  ".join(metrics)
@@ -265,6 +265,8 @@ def run_preset(
         enable_smoke=preset.smoke if smoke_override is None else smoke_override,
     )
     steps = preset.steps if steps_override is None else steps_override
+    if steps < 1:
+        raise ValueError("Use a positive number of simulation steps")
     tunnel.step(steps)
     return tunnel
 
@@ -295,7 +297,7 @@ def render_proof_sheet(
         fill=(242, 247, 255),
         font=font_banner,
     )
-    meta = "Pure NumPy D2Q9 BGK-LES | Momentum-Exchange CL/CD | Zou-He Inflow | Smoke Rake"
+    meta = "Pure NumPy D2Q9 BGK-LES | Momentum-Exchange CL/CD | Equilibrium Inflow | Smoke Rake"
     mb = draw.textbbox((0, 0), meta, font=font_meta)
     draw.text(
         (sheet_w - (mb[2] - mb[0]) - margin, 20),
