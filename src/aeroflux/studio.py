@@ -74,6 +74,16 @@ STUDIO_HTML = """<!DOCTYPE html>
   .card .v { font-size: 20px; font-weight: 700; font-family: ui-monospace, monospace; color: var(--accent); margin-top: 4px; }
   #frame { width: 100%; border-radius: 8px; border: 1px solid var(--border); background: #060912; }
   .status { font-size: 12px; color: var(--muted); font-family: ui-monospace, monospace; }
+
+@media (max-width: 1100px) {
+  header { flex-wrap: wrap; gap: 8px; padding: 14px; }
+  main { grid-template-columns: minmax(0, 1fr); padding: 12px; gap: 12px; }
+  main > *, label, input, select { min-width: 0; }
+  .metrics { grid-template-columns: repeat(auto-fit, minmax(min(138px, 100%), 1fr)); }
+  .card { overflow-wrap: anywhere; }
+  .row { flex-wrap: wrap; }
+  .controls, .viewport { padding: 12px; }
+}
 </style>
 </head>
 <body>
