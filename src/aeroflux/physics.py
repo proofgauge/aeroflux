@@ -263,7 +263,7 @@ def build_geometry(
 
     if spec.kind == "race_wing":
         # Inverted high-camber mainplane + slotted trailing flap near ground floor
-        main_aoa = -abs(aoa) if aoa != 0.0 else -8.0
+        main_aoa = aoa
         # Invert camber by mirroring vertically around cy
         main_raw = naca4_mask(nx, ny, "4414", cx, cy, ref, -main_aoa)
         # Flip around cy so camber curves downward (downforce)
@@ -311,9 +311,12 @@ def _flip_around_y(mask: np.ndarray, cy: float) -> np.ndarray:
 def compute_equilibrium(rho: np.ndarray, ux: np.ndarray, uy: np.ndarray) -> np.ndarray:
     """Compute D2Q9 equilibrium distribution f_eq with shape (9, ny, nx)."""
     u2 = ux * ux + uy * uy
-    # cu has shape (9, ny, nx)
-    cu = CX[:, None, None] * ux[None, :, :] + CY[:, None, None] * uy[None, :, :]
-    return WEIGHTS[:, None, None] * rho[None, :, :] * (1.0 + 3.0 * cu + 4.5 * cu * cu - 1.5 * u2[None, :, :])
+    # Evaluate one direction at a time to avoid several full 9-plane tensors.
+    out = np.empty((9, *rho.shape), dtype=np.result_type(rho, ux, uy, np.float64))
+    for i in range(9):
+        cu = CX[i] * ux + CY[i] * uy
+        out[i] = WEIGHTS[i] * rho * (1.0 + 3.0 * cu + 4.5 * cu * cu - 1.5 * u2)
+    return out
 
 
 class WindTunnel:
@@ -329,6 +332,8 @@ class WindTunnel:
         aoa_override: float | None = None,
         enable_smoke: bool = True,
     ) -> None:
+        if any(not isinstance(n, (int, np.integer)) for n in (nx, ny)) or nx < 9 or ny < 3:
+            raise ValueError("Use integer grid dimensions with room for the inlet, body and outlet")
         self.nx = int(nx)
         self.ny = int(ny)
         if not 0.03 <= u0 <= 0.13:
@@ -346,11 +351,15 @@ class WindTunnel:
         self.solid, self.ref_length, self.secondary_mask = build_geometry(
             self.nx, self.ny, self.geometry, aoa_override=self.aoa_deg
         )
-        # Ensure inlet and outlet columns stay fluid
-        self.solid[:, :4] = False
-        self.solid[:, -4:] = False
-        if self.secondary_mask is not None:
-            self.secondary_mask &= self.solid
+        # Silently erasing or truncating a body would invalidate its reference
+        # area and any force comparison, especially for a tandem cylinder.
+        if (not self.solid.any() or self.solid[:, :4].any() or self.solid[:, -4:].any()
+                or self.solid[[0, -1]].any()):
+            raise ValueError("Keep the full body clear of the walls and four end columns")
+        if self.secondary_mask is not None and (
+            not self.secondary_mask.any() or not (self.solid & ~self.secondary_mask).any()
+        ):
+            raise ValueError("The grid must resolve both comparison bodies")
         # A free-slip tunnel floor is an idealized boundary, not a moving belt.
 
         # Kinematic viscosity and BGK relaxation time tau = 3*nu + 0.5
@@ -474,8 +483,8 @@ class WindTunnel:
             uy[solid] = 0.0
 
             # 2. BGK collision with Smagorinsky subgrid eddy-viscosity stabilization (Cs = 0.12)
-            feq = compute_equilibrium(rho, ux, uy)
-            f_neq = self.f - feq
+            f_neq = compute_equilibrium(rho, ux, uy)
+            np.subtract(self.f, f_neq, out=f_neq)
             # Non-equilibrium momentum flux tensor norm ||Pi^(1)||_F
             pxx = f_neq[1] + f_neq[3] + f_neq[5] + f_neq[6] + f_neq[7] + f_neq[8]
             pyy = f_neq[2] + f_neq[4] + f_neq[5] + f_neq[6] + f_neq[7] + f_neq[8]
@@ -484,7 +493,8 @@ class WindTunnel:
             # Smagorinsky eddy relaxation time prevents sharp-corner blowup while preserving laminar Re
             tau_eff = 0.5 * (self.tau + np.sqrt(self.tau * self.tau + 18.0 * 0.0144 * pi_norm / rho))
             omega_eff = 1.0 / tau_eff
-            f_post = self.f - omega_eff[None, :, :] * f_neq
+            np.multiply(f_neq, omega_eff, out=f_neq)
+            f_post = np.subtract(self.f, f_neq, out=f_neq)
 
             # 3. Momentum-exchange aerodynamic force measurement on post-collision populations
             if (self.step_count + 1) % record_every == 0:
@@ -500,11 +510,7 @@ class WindTunnel:
             f_stream = np.empty_like(f_post)
             f_stream[0] = f_post[0]
             for i in range(1, 9):
-                f_stream[i] = np.roll(
-                    np.roll(f_post[i], int(CY[i]), axis=0),
-                    int(CX[i]),
-                    axis=1,
-                )
+                f_stream[i] = np.roll(f_post[i], (CY[i], CX[i]), axis=(0, 1))
 
             # 5. Half-way bounce-back on solid obstacles
             # A fluid population heading into a wall returns in the opposite
@@ -514,14 +520,15 @@ class WindTunnel:
             f_stream[:, solid] = self.f[:, solid]
 
             # 6. Top & bottom tunnel boundaries: free-slip specular reflection
-            # Bottom wall (y=0): incoming upward populations (2, 5, 6) reflect from (4, 8, 7)
-            f_stream[2, 0, :] = f_post[4, 0, :]
-            f_stream[5, 0, :] = f_post[8, 0, :]
-            f_stream[6, 0, :] = f_post[7, 0, :]
-            # Top wall (y=-1): incoming downward populations (4, 7, 8) reflect from (2, 6, 5)
-            f_stream[4, -1, :] = f_post[2, -1, :]
-            f_stream[7, -1, :] = f_post[6, -1, :]
-            f_stream[8, -1, :] = f_post[5, -1, :]
+            # Specular reflection reverses only normal momentum. Diagonals
+            # still travel one column along the wall. Inlet/outlet rules
+            # below fill populations entering through the corner columns.
+            for y, normal, east, west, incident, incident_east, incident_west in (
+                (0, 2, 5, 6, 4, 8, 7), (-1, 4, 8, 7, 2, 5, 6)
+            ):
+                f_stream[normal, y, :] = f_post[incident, y, :]
+                f_stream[east, y, 1:] = f_post[incident_east, y, :-1]
+                f_stream[west, y, :-1] = f_post[incident_west, y, 1:]
 
             # 7. Open zero-gradient outflow at east boundary (x = nx - 1)
             f_stream[3, :, -1] = f_stream[3, :, -2]

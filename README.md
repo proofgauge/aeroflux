@@ -115,6 +115,19 @@ aeroflux studio --port 8765
 
 ---
 
+## Check signed pitch and wall transport
+
+`aeroflux measure race-downforce --aoa 0 --steps 100 --json` sets the
+main element to zero degrees. The default is −8°. Positive angles raise
+the leading edge. The flap retains its relative deflection. CLI JSON and
+Studio include the requested angle, requested Reynolds number and effective
+Reynolds number. A circular cylinder has no angle dependence.
+
+At the free-slip walls the normal velocity reverses while diagonal
+populations travel one column along the wall. Bodies must be clear of the
+walls and the first and last four columns. A clipped body would give a
+misleading coefficient for its declared reference length.
+
 ## Architecture
 
 Lean 5-module pure-Python package (`numpy` + `Pillow` only):

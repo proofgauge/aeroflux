@@ -158,7 +158,7 @@ def render_frame(
 
     # Render flow viewport
     flow_rgb = _field_to_rgb(tunnel, colormap=colormap, smoke=smoke)
-    flow_img = Image.fromarray(flow_rgb, mode="RGB").resize(
+    flow_img = Image.fromarray(flow_rgb).resize(
         (width, flow_h), resample=Image.Resampling.BICUBIC
     )
     canvas.paste(flow_img, (0, header_h))
@@ -219,7 +219,7 @@ def render_frame(
     by = fy + (footer_h - bar_h) // 2
     lut = {"vorticity": LUT_VORTICITY, "speed": LUT_SPEED, "pressure": LUT_PRESSURE}[colormap]
     bar_arr = np.repeat(lut[np.linspace(0, 255, bar_w).astype(np.int32)][None, :, :], bar_h, axis=0)
-    canvas.paste(Image.fromarray(bar_arr, mode="RGB"), (bx, by))
+    canvas.paste(Image.fromarray(bar_arr), (bx, by))
     draw.rectangle([bx, by, bx + bar_w, by + bar_h], outline=(62, 78, 104), width=1)
 
     label_map = {

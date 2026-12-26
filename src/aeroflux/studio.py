@@ -223,7 +223,7 @@ def render_studio_payload(
     img = render_frame(
         tunnel,
         title=preset.title,
-        subtitle=f"{preset.subtitle} | AoA {tunnel.aoa_deg:+.0f} deg",
+        subtitle=f"Angle {tunnel.aoa_deg:+g} deg | Inflow {tunnel.u0:g}",
         colormap=colormap,
         smoke=smoke,
         width=960,
@@ -238,6 +238,9 @@ def render_studio_payload(
         "image_base64": b64,
         "telemetry": {
             "reynolds": round(telem.reynolds, 2),
+            "requested_reynolds": tunnel.reynolds,
+            "aoa_deg": tunnel.aoa_deg,
+            "secondary_cd": telem.secondary_cd,
             "cd": round(telem.cd, 4),
             "cl": round(telem.cl, 4),
             "ld_ratio": round(telem.ld_ratio, 4),

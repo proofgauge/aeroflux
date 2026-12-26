@@ -110,7 +110,7 @@ def _run(args: argparse.Namespace) -> int:
         img = render_frame(
             tunnel,
             title=preset.title,
-            subtitle=preset.subtitle,
+            subtitle=f"Angle {tunnel.aoa_deg:+g} deg | Inflow {tunnel.u0:g}",
             colormap=cmap,
             smoke=not args.no_smoke,
             width=args.width,
@@ -146,6 +146,7 @@ def _run(args: argparse.Namespace) -> int:
             "strouhal_status": t.strouhal_status,
             "force_samples": t.force_samples,
             "sample_interval": t.sample_interval,
+            "aoa_deg": tunnel.aoa_deg,
             "requested_reynolds": tunnel.reynolds,
             "reference_length": t.ref_length,
             "mass_drift": round(t.mass_drift, 6),
