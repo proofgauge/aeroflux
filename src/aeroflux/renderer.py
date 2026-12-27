@@ -7,6 +7,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from aeroflux import _gif
+from aeroflux._output import PngOutput
 from aeroflux.physics import AeroTelemetry, WindTunnel
 from aeroflux.presets import ColormapName, Preset, list_presets
 
@@ -158,7 +160,7 @@ def render_frame(
 
     # Render flow viewport
     flow_rgb = _field_to_rgb(tunnel, colormap=colormap, smoke=smoke)
-    flow_img = Image.fromarray(flow_rgb, mode="RGB").resize(
+    flow_img = Image.fromarray(flow_rgb).resize(
         (width, flow_h), resample=Image.Resampling.BICUBIC
     )
     canvas.paste(flow_img, (0, header_h))
@@ -193,7 +195,7 @@ def render_frame(
         ]
         if abs(telem.cl) > 0.12:
             metrics.append(f"L/D {telem.ld_ratio:+5.2f}")
-        elif telem.strouhal > 0.04:
+        elif telem.strouhal is not None:
             metrics.append(f"St {telem.strouhal:4.2f}")
 
     pill_text = " | ".join(metrics) if compact else "  |  ".join(metrics)
@@ -219,7 +221,7 @@ def render_frame(
     by = fy + (footer_h - bar_h) // 2
     lut = {"vorticity": LUT_VORTICITY, "speed": LUT_SPEED, "pressure": LUT_PRESSURE}[colormap]
     bar_arr = np.repeat(lut[np.linspace(0, 255, bar_w).astype(np.int32)][None, :, :], bar_h, axis=0)
-    canvas.paste(Image.fromarray(bar_arr, mode="RGB"), (bx, by))
+    canvas.paste(Image.fromarray(bar_arr), (bx, by))
     draw.rectangle([bx, by, bx + bar_w, by + bar_h], outline=(62, 78, 104), width=1)
 
     label_map = {
@@ -265,6 +267,8 @@ def run_preset(
         enable_smoke=preset.smoke if smoke_override is None else smoke_override,
     )
     steps = preset.steps if steps_override is None else steps_override
+    if steps < 1:
+        raise ValueError("Use a positive number of simulation steps")
     tunnel.step(steps)
     return tunnel
 
@@ -274,6 +278,7 @@ def render_proof_sheet(
     steps_scale: float = 1.0,
 ) -> tuple[Path, dict[str, AeroTelemetry]]:
     """Render the 3x2 comparison proof sheet covering all 6 presets."""
+    output = PngOutput(output_path)
     presets = list_presets()
     panel_w, panel_h = 620, 316
     gap = 14
@@ -295,7 +300,7 @@ def render_proof_sheet(
         fill=(242, 247, 255),
         font=font_banner,
     )
-    meta = "Pure NumPy D2Q9 BGK-LES | Momentum-Exchange CL/CD | Zou-He Inflow | Smoke Rake"
+    meta = "Pure NumPy D2Q9 BGK-LES | Momentum-Exchange CL/CD | Equilibrium Inflow | Smoke Rake"
     mb = draw.textbbox((0, 0), meta, font=font_meta)
     draw.text(
         (sheet_w - (mb[2] - mb[0]) - margin, 20),
@@ -329,10 +334,7 @@ def render_proof_sheet(
         sheet.paste(panel, (x, y))
         draw.rectangle([x, y, x + panel_w - 1, y + panel_h - 1], outline=(46, 64, 92), width=1)
 
-    out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    sheet.save(out, format="PNG", optimize=True)
-    return out, telemetries
+    return output.save(sheet, optimize=True), telemetries
 
 
 def render_demo_gif(
@@ -346,6 +348,7 @@ def render_demo_gif(
     height: int = 270,
 ) -> Path:
     """Render a compact 480x270 live vortex-shedding animated GIF (< 8 MB)."""
+    _gif.validate(frames, fps)
     tunnel = WindTunnel(
         nx=preset.nx,
         ny=preset.ny,
@@ -371,15 +374,4 @@ def render_demo_gif(
         )
         pil_frames.append(frame.convert("P", palette=Image.Palette.ADAPTIVE, colors=192))
 
-    out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    duration_ms = int(round(1000.0 / max(fps, 1)))
-    pil_frames[0].save(
-        out,
-        save_all=True,
-        append_images=pil_frames[1:],
-        duration=duration_ms,
-        loop=0,
-        optimize=True,
-    )
-    return out
+    return _gif.save(output_path, pil_frames, fps)

@@ -5,8 +5,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from pathlib import Path
 
+from aeroflux._output import PngOutput, check_output
 from aeroflux.presets import PRESETS, get_preset, list_presets
 from aeroflux.renderer import render_demo_gif, render_frame, render_proof_sheet, run_preset
 from aeroflux.studio import serve_studio
@@ -83,6 +83,13 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    try:
+        return _run(args)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+
+
+def _run(args: argparse.Namespace) -> int:
 
     if args.command == "list":
         for p in list_presets():
@@ -90,6 +97,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "render":
+        output = PngOutput(args.output)
         preset = get_preset(args.preset)
         tunnel = run_preset(
             preset,
@@ -103,15 +111,13 @@ def main(argv: list[str] | None = None) -> int:
         img = render_frame(
             tunnel,
             title=preset.title,
-            subtitle=preset.subtitle,
+            subtitle=f"Angle {tunnel.aoa_deg:+g} deg | Inflow {tunnel.u0:g}",
             colormap=cmap,
             smoke=not args.no_smoke,
             width=args.width,
             height=args.height,
         )
-        out = Path(args.output)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        img.save(out, format="PNG")
+        out = output.save(img)
         telem = tunnel.telemetry()
         print(
             f"Saved {out} | Re={telem.reynolds:.1f} CL={telem.cl:+.3f} CD={telem.cd:.3f} L/D={telem.ld_ratio:+.2f}"
@@ -126,6 +132,7 @@ def main(argv: list[str] | None = None) -> int:
             re_override=args.re,
             u0_override=args.u0,
             steps_override=args.steps,
+            smoke_override=False,
         )
         t = tunnel.telemetry()
         payload = {
@@ -134,7 +141,13 @@ def main(argv: list[str] | None = None) -> int:
             "cd": round(t.cd, 4),
             "cl": round(t.cl, 4),
             "ld_ratio": round(t.ld_ratio, 4),
-            "strouhal": round(t.strouhal, 4),
+            "strouhal": round(t.strouhal, 4) if t.strouhal is not None else None,
+            "strouhal_status": t.strouhal_status,
+            "force_samples": t.force_samples,
+            "sample_interval": t.sample_interval,
+            "aoa_deg": tunnel.aoa_deg,
+            "requested_reynolds": tunnel.reynolds,
+            "reference_length": t.ref_length,
             "mass_drift": round(t.mass_drift, 6),
             "steps": t.step,
             "u0": t.u0,
@@ -144,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
             payload["secondary_cd"] = round(t.secondary_cd, 4)
 
         if args.as_json:
-            print(json.dumps(payload, indent=2))
+            print(json.dumps(payload, indent=2, allow_nan=False))
         else:
             print(f"Preset:      {preset.title} ({preset.key})")
             print(f"Reynolds:    {t.reynolds:.1f}")
@@ -153,7 +166,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"2nd CD:      {t.secondary_cd:.4f}")
             print(f"Lift (CL):   {t.cl:+.4f}")
             print(f"L/D Ratio:   {t.ld_ratio:+.3f}")
-            print(f"Strouhal:    {t.strouhal:.4f}")
+            st = f"{t.strouhal:.4f}" if t.strouhal is not None else f"n/a ({t.strouhal_status})"
+            print(f"Strouhal:    {st}")
             print(f"Mass Drift:  {t.mass_drift:.6f}")
         return 0
 
@@ -162,10 +176,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Saved proof sheet to {out} ({len(telems)} presets)")
         for key, t in telems.items():
             extra = f" CD2={t.secondary_cd:.2f}" if t.secondary_cd is not None else ""
-            print(f"  {key:20s} Re={t.reynolds:5.0f} CL={t.cl:+6.2f} CD={t.cd:5.2f}{extra} St={t.strouhal:4.2f}")
+            st = f"{t.strouhal:4.2f}" if t.strouhal is not None else "n/a"
+            print(f"  {key:20s} Re={t.reynolds:5.0f} CL={t.cl:+6.2f} CD={t.cd:5.2f}{extra} St={st}")
         return 0
 
     if args.command == "demo":
+        check_output(args.output, ".gif")
         preset = get_preset(args.preset)
         out = render_demo_gif(
             args.output,

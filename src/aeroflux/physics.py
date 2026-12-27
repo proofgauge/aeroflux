@@ -2,7 +2,7 @@
 
 Implements vectorized BGK collision, exact streaming, half-way bounce-back on
 solid obstacles with momentum-exchange aerodynamic force integration (C_D, C_L,
-L/D, Re, St), Zou-He velocity inflow, open zero-gradient outflow, and
+L/D, Re, St), equilibrium velocity inflow, open zero-gradient outflow, and
 semi-Lagrangian advected smoke-rake streamlines.
 
 Coordinate convention:
@@ -60,13 +60,65 @@ class AeroTelemetry:
     cd: float
     cl: float
     ld_ratio: float
-    strouhal: float
+    strouhal: float | None
     mass_drift: float
     step: int
     u0: float
     tau: float
     ref_length: float
     secondary_cd: float | None = None
+    strouhal_status: str = "insufficient_data"
+    force_samples: int = 0
+    sample_interval: int | None = None
+
+
+def _lift_spectrum(
+    lift: list[float], steps: list[int], length: float, u0: float
+) -> tuple[float | None, str, int | None]:
+    """Dominant dimensionless lift frequency, or why the record cannot support one."""
+    if len(lift) != len(steps):
+        return None, "missing_timestamps", None
+    if len(steps) < 2:
+        return None, "insufficient_data", None
+    gaps = np.diff(steps)
+    interval = int(gaps[0])
+    if interval <= 0 or np.any(gaps != interval):
+        return None, "irregular_sampling", None
+    # A sampling rate that cannot cover the entire search band risks aliasing.
+    if 0.5 * length / (interval * u0) <= 0.65:
+        return None, "undersampled", interval
+    n = len(lift)
+    if n < 128 or n * interval * u0 * 0.65 / length < 3:
+        return None, "insufficient_data", interval
+    signal = np.asarray(lift, dtype=float)
+    if not np.isfinite(signal).all():
+        return None, "nonfinite", interval
+    # Remove constant and linear startup trends before windowing.
+    x = np.linspace(-1.0, 1.0, n)
+    signal = signal - signal.mean()
+    signal -= x * (x @ signal) / (x @ x)
+    if signal.std() <= 1e-4:
+        return None, "weak_signal", interval
+    power = np.abs(np.fft.rfft(signal * np.hanning(n))) ** 2
+    power[0] = 0
+    k = int(np.argmax(power))
+    if k < 3:
+        return None, "insufficient_cycles", interval
+    if k == len(power) - 1:
+        return None, "out_of_band", interval
+    if power[k - 1:k + 2].sum() < 0.5 * power.sum():
+        return None, "broadband", interval
+    # Parabolic interpolation of log-power reduces frequency-bin rounding bias.
+    left, centre, right = np.log(np.maximum(power[k - 1:k + 2], 1e-300))
+    curvature = left - 2 * centre + right
+    offset = 0.5 * (left - right) / curvature if curvature < 0 else 0.0
+    cycles = k + float(offset)
+    st = cycles * length / (n * interval * u0)
+    if cycles < 3:
+        return None, "insufficient_cycles", interval
+    if not 0.05 <= st <= 0.65:
+        return None, "out_of_band", interval
+    return float(st), "resolved", interval
 
 
 def naca4_mask(
@@ -211,7 +263,7 @@ def build_geometry(
 
     if spec.kind == "race_wing":
         # Inverted high-camber mainplane + slotted trailing flap near ground floor
-        main_aoa = -abs(aoa) if aoa != 0.0 else -8.0
+        main_aoa = aoa
         # Invert camber by mirroring vertically around cy
         main_raw = naca4_mask(nx, ny, "4414", cx, cy, ref, -main_aoa)
         # Flip around cy so camber curves downward (downforce)
@@ -259,9 +311,12 @@ def _flip_around_y(mask: np.ndarray, cy: float) -> np.ndarray:
 def compute_equilibrium(rho: np.ndarray, ux: np.ndarray, uy: np.ndarray) -> np.ndarray:
     """Compute D2Q9 equilibrium distribution f_eq with shape (9, ny, nx)."""
     u2 = ux * ux + uy * uy
-    # cu has shape (9, ny, nx)
-    cu = CX[:, None, None] * ux[None, :, :] + CY[:, None, None] * uy[None, :, :]
-    return WEIGHTS[:, None, None] * rho[None, :, :] * (1.0 + 3.0 * cu + 4.5 * cu * cu - 1.5 * u2[None, :, :])
+    # Evaluate one direction at a time to avoid several full 9-plane tensors.
+    out = np.empty((9, *rho.shape), dtype=np.result_type(rho, ux, uy, np.float64))
+    for i in range(9):
+        cu = CX[i] * ux + CY[i] * uy
+        out[i] = WEIGHTS[i] * rho * (1.0 + 3.0 * cu + 4.5 * cu * cu - 1.5 * u2)
+    return out
 
 
 class WindTunnel:
@@ -277,22 +332,35 @@ class WindTunnel:
         aoa_override: float | None = None,
         enable_smoke: bool = True,
     ) -> None:
+        if any(not isinstance(n, (int, np.integer)) for n in (nx, ny)) or nx < 9 or ny < 3:
+            raise ValueError("Use integer grid dimensions with room for the inlet, body and outlet")
         self.nx = int(nx)
         self.ny = int(ny)
-        self.u0 = float(np.clip(u0, 0.03, 0.13))
-        self.reynolds = float(max(20.0, reynolds))
+        if not 0.03 <= u0 <= 0.13:
+            raise ValueError("Inflow velocity must be between 0.03 and 0.13")
+        if not 20 <= reynolds < np.inf:
+            raise ValueError("Reynolds number must be finite and at least 20")
+        self.u0 = float(u0)
+        self.reynolds = float(reynolds)
         self.geometry = geometry or GeometrySpec(kind="cylinder", ref_length=20.0)
         self.aoa_deg = self.geometry.aoa_deg if aoa_override is None else float(aoa_override)
+        if not np.isfinite(self.aoa_deg) or not 0 < self.geometry.ref_length < np.inf:
+            raise ValueError("Use a finite angle and positive finite reference length")
         self.enable_smoke = bool(enable_smoke)
 
         self.solid, self.ref_length, self.secondary_mask = build_geometry(
             self.nx, self.ny, self.geometry, aoa_override=self.aoa_deg
         )
-        # Ensure inlet and outlet columns stay fluid
-        self.solid[:, :4] = False
-        self.solid[:, -4:] = False
-        # Ground-effect presets use a rolling-road (free-slip at u0) floor at y=0,
-        # matching real F1 wind-tunnel moving-belt testing without inlet corner singularities.
+        # Silently erasing or truncating a body would invalidate its reference
+        # area and any force comparison, especially for a tandem cylinder.
+        if (not self.solid.any() or self.solid[:, :4].any() or self.solid[:, -4:].any()
+                or self.solid[[0, -1]].any()):
+            raise ValueError("Keep the full body clear of the walls and four end columns")
+        if self.secondary_mask is not None and (
+            not self.secondary_mask.any() or not (self.solid & ~self.secondary_mask).any()
+        ):
+            raise ValueError("The grid must resolve both comparison bodies")
+        # A free-slip tunnel floor is an idealized boundary, not a moving belt.
 
         # Kinematic viscosity and BGK relaxation time tau = 3*nu + 0.5
         nu = self.u0 * self.ref_length / self.reynolds
@@ -311,6 +379,9 @@ class WindTunnel:
             else None
         )
 
+        # Reuse the force links for the actual reflection at the fluid node.
+        self._wall_links = self._primary_links + (self._secondary_links or [])
+
         # Initialize macroscopic fields to uniform inflow with tiny transverse seed
         self.rho = np.ones((self.ny, self.nx), dtype=np.float64)
         self.ux = np.full((self.ny, self.nx), self.u0, dtype=np.float64)
@@ -326,6 +397,7 @@ class WindTunnel:
         self.step_count = 0
 
         # Aerodynamic force history for Strouhal frequency and time-averaged telemetry
+        self.force_steps: list[int] = []
         self.cd_history: list[float] = []
         self.cl_history: list[float] = []
         self.secondary_cd_history: list[float] = []
@@ -388,12 +460,16 @@ class WindTunnel:
         return fx_total, fy_total
 
     def step(self, n_steps: int = 1, record_every: int = 1) -> None:
-        """Advance the Lattice-Boltzmann simulation by n_steps time steps."""
+        """Advance n_steps and sample forces on global multiples of record_every."""
+        if not isinstance(record_every, (int, np.integer)) or record_every < 1:
+            raise ValueError("record_every must be a positive integer")
+        if not isinstance(n_steps, (int, np.integer)) or n_steps < 0:
+            raise ValueError("n_steps must be a nonnegative integer")
         solid = self.solid
         u0 = self.u0
         q_dyn = 0.5 * 1.0 * u0 * u0 * self.ref_length
 
-        for s in range(n_steps):
+        for _ in range(n_steps):
             # 1. Macroscopic variables
             rho = np.sum(self.f, axis=0)
             rho = np.maximum(rho, 1e-6)
@@ -407,8 +483,8 @@ class WindTunnel:
             uy[solid] = 0.0
 
             # 2. BGK collision with Smagorinsky subgrid eddy-viscosity stabilization (Cs = 0.12)
-            feq = compute_equilibrium(rho, ux, uy)
-            f_neq = self.f - feq
+            f_neq = compute_equilibrium(rho, ux, uy)
+            np.subtract(self.f, f_neq, out=f_neq)
             # Non-equilibrium momentum flux tensor norm ||Pi^(1)||_F
             pxx = f_neq[1] + f_neq[3] + f_neq[5] + f_neq[6] + f_neq[7] + f_neq[8]
             pyy = f_neq[2] + f_neq[4] + f_neq[5] + f_neq[6] + f_neq[7] + f_neq[8]
@@ -417,10 +493,12 @@ class WindTunnel:
             # Smagorinsky eddy relaxation time prevents sharp-corner blowup while preserving laminar Re
             tau_eff = 0.5 * (self.tau + np.sqrt(self.tau * self.tau + 18.0 * 0.0144 * pi_norm / rho))
             omega_eff = 1.0 / tau_eff
-            f_post = self.f - omega_eff[None, :, :] * f_neq
+            np.multiply(f_neq, omega_eff, out=f_neq)
+            f_post = np.subtract(self.f, f_neq, out=f_neq)
 
             # 3. Momentum-exchange aerodynamic force measurement on post-collision populations
-            if (s + 1) % record_every == 0 or s == n_steps - 1:
+            if (self.step_count + 1) % record_every == 0:
+                self.force_steps.append(self.step_count + 1)
                 fx_val, fy_val = self._measure_links_force(f_post, self._primary_links)
                 self.cd_history.append(fx_val / q_dyn)
                 self.cl_history.append(fy_val / q_dyn)
@@ -432,31 +510,32 @@ class WindTunnel:
             f_stream = np.empty_like(f_post)
             f_stream[0] = f_post[0]
             for i in range(1, 9):
-                f_stream[i] = np.roll(
-                    np.roll(f_post[i], int(CY[i]), axis=0),
-                    int(CX[i]),
-                    axis=1,
-                )
+                f_stream[i] = np.roll(f_post[i], (CY[i], CX[i]), axis=(0, 1))
 
             # 5. Half-way bounce-back on solid obstacles
-            f_stream[:, solid] = f_post[OPP][:, solid]
+            # A fluid population heading into a wall returns in the opposite
+            # direction at that SAME fluid node. Solid storage is inert.
+            for i, y, x in self._wall_links:
+                f_stream[OPP[i], y, x] = f_post[i, y, x]
+            f_stream[:, solid] = self.f[:, solid]
 
             # 6. Top & bottom tunnel boundaries: free-slip specular reflection
-            # Bottom wall (y=0): incoming upward populations (2, 5, 6) reflect from (4, 8, 7)
-            f_stream[2, 0, :] = f_post[4, 0, :]
-            f_stream[5, 0, :] = f_post[8, 0, :]
-            f_stream[6, 0, :] = f_post[7, 0, :]
-            # Top wall (y=-1): incoming downward populations (4, 7, 8) reflect from (2, 6, 5)
-            f_stream[4, -1, :] = f_post[2, -1, :]
-            f_stream[7, -1, :] = f_post[6, -1, :]
-            f_stream[8, -1, :] = f_post[5, -1, :]
+            # Specular reflection reverses only normal momentum. Diagonals
+            # still travel one column along the wall. Inlet/outlet rules
+            # below fill populations entering through the corner columns.
+            for y, normal, east, west, incident, incident_east, incident_west in (
+                (0, 2, 5, 6, 4, 8, 7), (-1, 4, 8, 7, 2, 5, 6)
+            ):
+                f_stream[normal, y, :] = f_post[incident, y, :]
+                f_stream[east, y, 1:] = f_post[incident_east, y, :-1]
+                f_stream[west, y, :-1] = f_post[incident_west, y, 1:]
 
             # 7. Open zero-gradient outflow at east boundary (x = nx - 1)
             f_stream[3, :, -1] = f_stream[3, :, -2]
             f_stream[6, :, -1] = f_stream[6, :, -2]
             f_stream[7, :, -1] = f_stream[7, :, -2]
 
-            # 8. Regularized Zou-He velocity inflow at west boundary (x = 0)
+            # 8. Regularized equilibrium velocity inflow at west boundary (x = 0)
             col0 = f_stream[:, :, 0]
             rho_w = np.clip(
                 (col0[0] + col0[2] + col0[4] + 2.0 * (col0[3] + col0[6] + col0[7])) / (1.0 - u0),
@@ -544,6 +623,8 @@ class WindTunnel:
 
     def telemetry(self, window: int = 200) -> AeroTelemetry:
         """Compute time-averaged aerodynamic telemetry and Strouhal shedding number."""
+        if window < 1:
+            raise ValueError("Use a positive force averaging window")
         n_hist = len(self.cd_history)
         if n_hist == 0:
             cd_avg, cl_avg = 0.0, 0.0
@@ -554,21 +635,9 @@ class WindTunnel:
 
         ld = cl_avg / cd_avg if abs(cd_avg) > 1e-6 else 0.0
 
-        # Strouhal number from dominant FFT peak of recent C_L oscillation
-        strouhal = 0.0
-        if n_hist >= 128:
-            sig = np.asarray(self.cl_history[-min(512, n_hist) :], dtype=np.float64)
-            sig = sig - np.mean(sig)
-            if float(np.std(sig)) > 1e-4:
-                spec = np.abs(np.fft.rfft(sig * np.hanning(len(sig))))
-                freqs = np.fft.rfftfreq(len(sig), d=1.0)
-                # Search physical vortex-shedding Strouhal band St in [0.05, 0.65]
-                st_bins = freqs * self.ref_length / max(self.u0, 1e-6)
-                valid = (st_bins >= 0.05) & (st_bins <= 0.65)
-                if np.any(valid):
-                    idx = int(np.argmax(np.where(valid, spec, 0.0)))
-                    f_peak = float(freqs[idx])
-                    strouhal = f_peak * self.ref_length / max(self.u0, 1e-6)
+        strouhal, status, interval = _lift_spectrum(
+            self.cl_history, self.force_steps, self.ref_length, self.u0
+        )
 
         current_mass = float(np.sum(self.rho[~self.solid]))
         mass_drift = abs(current_mass - self.initial_mass) / max(self.initial_mass, 1e-9)
@@ -584,6 +653,9 @@ class WindTunnel:
             cl=cl_avg,
             ld_ratio=ld,
             strouhal=strouhal,
+            strouhal_status=status,
+            force_samples=n_hist,
+            sample_interval=interval,
             mass_drift=mass_drift,
             step=self.step_count,
             u0=self.u0,

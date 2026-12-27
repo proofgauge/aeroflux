@@ -20,6 +20,7 @@ STUDIO_HTML = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>aeroflux studio — 2D Lattice-Boltzmann Wind Tunnel</title>
 <style>
+:root { color-scheme: dark; }
   :root {
     --bg: #070b14; --panel: #0f1626; --border: #23324d;
     --text: #e6eefc; --muted: #8ea4c8; --accent: #38d9ff; --amber: #ff9f43;
@@ -74,6 +75,16 @@ STUDIO_HTML = """<!DOCTYPE html>
   .card .v { font-size: 20px; font-weight: 700; font-family: ui-monospace, monospace; color: var(--accent); margin-top: 4px; }
   #frame { width: 100%; border-radius: 8px; border: 1px solid var(--border); background: #060912; }
   .status { font-size: 12px; color: var(--muted); font-family: ui-monospace, monospace; }
+
+@media (max-width: 1100px) {
+  header { flex-wrap: wrap; gap: 8px; padding: 14px; }
+  main { grid-template-columns: minmax(0, 1fr); padding: 12px; gap: 12px; }
+  main > *, label, input, select { min-width: 0; }
+  .metrics { grid-template-columns: repeat(auto-fit, minmax(min(138px, 100%), 1fr)); }
+  .card { overflow-wrap: anywhere; }
+  .row { flex-wrap: wrap; }
+  .controls, .viewport { padding: 12px; }
+}
 </style>
 </head>
 <body>
@@ -162,7 +173,9 @@ async function renderTunnel() {
   document.getElementById("mCl").textContent = (data.telemetry.cl >= 0 ? "+" : "") + data.telemetry.cl.toFixed(2);
   document.getElementById("mCd").textContent = data.telemetry.cd.toFixed(2);
   document.getElementById("mLd").textContent = (data.telemetry.ld_ratio >= 0 ? "+" : "") + data.telemetry.ld_ratio.toFixed(2);
-  document.getElementById("mSt").textContent = data.telemetry.strouhal.toFixed(2);
+  const st = document.getElementById("mSt");
+  st.textContent = data.telemetry.strouhal === null ? "n/a" : data.telemetry.strouhal.toFixed(3);
+  st.title = data.telemetry.strouhal_status.replaceAll("_", " ");
   statusEl.textContent = "Solved in " + ((performance.now() - t0) / 1000).toFixed(2) + " s";
   runBtn.disabled = false;
 }
@@ -221,7 +234,7 @@ def render_studio_payload(
     img = render_frame(
         tunnel,
         title=preset.title,
-        subtitle=f"{preset.subtitle} | AoA {tunnel.aoa_deg:+.0f} deg",
+        subtitle=f"Angle {tunnel.aoa_deg:+g} deg | Inflow {tunnel.u0:g}",
         colormap=colormap,
         smoke=smoke,
         width=960,
@@ -236,10 +249,16 @@ def render_studio_payload(
         "image_base64": b64,
         "telemetry": {
             "reynolds": round(telem.reynolds, 2),
+            "requested_reynolds": tunnel.reynolds,
+            "aoa_deg": tunnel.aoa_deg,
+            "secondary_cd": telem.secondary_cd,
             "cd": round(telem.cd, 4),
             "cl": round(telem.cl, 4),
             "ld_ratio": round(telem.ld_ratio, 4),
-            "strouhal": round(telem.strouhal, 4),
+            "strouhal": round(telem.strouhal, 4) if telem.strouhal is not None else None,
+            "strouhal_status": telem.strouhal_status,
+            "force_samples": telem.force_samples,
+            "sample_interval": telem.sample_interval,
             "mass_drift": round(telem.mass_drift, 6),
             "step": telem.step,
         },

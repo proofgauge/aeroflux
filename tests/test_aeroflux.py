@@ -255,7 +255,8 @@ def test_studio_api_and_server() -> None:
 
         with pytest.raises(urllib.error.HTTPError) as exc:
             urllib.request.urlopen(f"http://127.0.0.1:{port}/api/render?preset=bad")
-        assert exc.value.code == 400
+        with exc.value as response:
+            assert response.code == 400
     finally:
         server.shutdown()
         server.server_close()
