@@ -5,8 +5,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from pathlib import Path
 
+from aeroflux._output import PngOutput, check_output
 from aeroflux.presets import PRESETS, get_preset, list_presets
 from aeroflux.renderer import render_demo_gif, render_frame, render_proof_sheet, run_preset
 from aeroflux.studio import serve_studio
@@ -97,6 +97,7 @@ def _run(args: argparse.Namespace) -> int:
         return 0
 
     if args.command == "render":
+        output = PngOutput(args.output)
         preset = get_preset(args.preset)
         tunnel = run_preset(
             preset,
@@ -116,9 +117,7 @@ def _run(args: argparse.Namespace) -> int:
             width=args.width,
             height=args.height,
         )
-        out = Path(args.output)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        img.save(out, format="PNG")
+        out = output.save(img)
         telem = tunnel.telemetry()
         print(
             f"Saved {out} | Re={telem.reynolds:.1f} CL={telem.cl:+.3f} CD={telem.cd:.3f} L/D={telem.ld_ratio:+.2f}"
@@ -182,6 +181,7 @@ def _run(args: argparse.Namespace) -> int:
         return 0
 
     if args.command == "demo":
+        check_output(args.output, ".gif")
         preset = get_preset(args.preset)
         out = render_demo_gif(
             args.output,

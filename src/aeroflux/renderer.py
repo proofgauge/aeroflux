@@ -8,6 +8,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from aeroflux import _gif
+from aeroflux._output import PngOutput
 from aeroflux.physics import AeroTelemetry, WindTunnel
 from aeroflux.presets import ColormapName, Preset, list_presets
 
@@ -277,6 +278,7 @@ def render_proof_sheet(
     steps_scale: float = 1.0,
 ) -> tuple[Path, dict[str, AeroTelemetry]]:
     """Render the 3x2 comparison proof sheet covering all 6 presets."""
+    output = PngOutput(output_path)
     presets = list_presets()
     panel_w, panel_h = 620, 316
     gap = 14
@@ -332,10 +334,7 @@ def render_proof_sheet(
         sheet.paste(panel, (x, y))
         draw.rectangle([x, y, x + panel_w - 1, y + panel_h - 1], outline=(46, 64, 92), width=1)
 
-    out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    sheet.save(out, format="PNG", optimize=True)
-    return out, telemetries
+    return output.save(sheet, optimize=True), telemetries
 
 
 def render_demo_gif(
